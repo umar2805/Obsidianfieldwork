@@ -547,6 +547,12 @@ button.who.go:hover{background:var(--line)}
 #listSlot{padding:14px}
 
 /* ───── profile ───── */
+.dl{border-top:1px solid var(--line);margin:0 0 18px}
+.dl div{display:flex;justify-content:space-between;gap:14px;padding:13px 0;border-bottom:1px solid var(--line);font-size:14.5px}
+.dl dt{color:var(--ink-2)}
+.dl dd{margin:0;text-align:right;word-break:break-word;font-weight:500}
+.prof-btns{display:flex;gap:10px}
+.prof-btns .btn{flex:1}
 .back-link{display:inline-flex;align-items:center;gap:6px;color:var(--ink-2);font-size:14px;
   font-weight:500;padding:8px 0;margin-bottom:14px}
 .back-link:hover{color:var(--ink)}
@@ -1641,8 +1647,10 @@ function wireCards(root){
 let profile = null;        // the staff document, {} if none yet
 let profileFirst = false;  // opened automatically on first sign-in
 let profPeriod = 'all';    // 'week' | 'month' | 'all'
+let profEditing = false;   // saved details show as text until Edit is clicked
 
 const profileDone = p => !!(p && p.fullName && p.email && p.phone && p.joinedDate);
+const niceDate = iso => { if(!iso) return ''; const d = new Date(iso + 'T00:00:00'); return isNaN(d) ? iso : d.toLocaleDateString(undefined, {day:'numeric', month:'long', year:'numeric'}); };
 const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0,10); };
 
 async function loadProfile(){
@@ -1663,6 +1671,7 @@ async function loadProfile(){
 
 function openProfile(first){
   profileFirst = !!first;
+  profEditing = false;
   tab = 'profile';
   $('headline').classList.add('hidden');
   $('split').classList.add('hidden');
@@ -1741,6 +1750,7 @@ function drawProfileLive(){
 function renderProfile(){
   const p = profile || {};
   const done = profileDone(p);
+  const editing = !done || profEditing;
   const initials = (p.fullName || '').trim().split(/\s+/).filter(Boolean).slice(0,2).map(w => w[0].toUpperCase()).join('') || 'FW';
   $('profileView').innerHTML = `
     <button class="back-link" id="profBack">
@@ -1758,6 +1768,7 @@ function renderProfile(){
           <div class="avatar">${esc(initials)}</div>
           <div><h2>Your details</h2><small><span>${esc(me.name)}</span> · Fieldwork</small></div>
         </div>
+${editing ? `
         <div class="field"><label class="lab" for="pName">Full name</label>
           <input type="text" id="pName" autocomplete="name" placeholder="Your full name" value="${esc(p.fullName)}"></div>
         <div class="field"><label class="lab" for="pEmail">Email</label>
@@ -1767,7 +1778,19 @@ function renderProfile(){
         <div class="field"><label class="lab" for="pJoined">Joined date</label>
           <input type="date" id="pJoined" value="${esc(p.joinedDate || todayISO())}"></div>
         <p class="err hidden" id="pErr"></p>
-        <button class="btn solid wide" id="pSave">${done ? 'Save details' : 'Save and start'}</button>
+        <div class="prof-btns">
+          ${done ? '<button class="btn quiet" id="pCancel">Cancel</button>' : ''}
+          <button class="btn solid" id="pSave">${done ? 'Save details' : 'Save and start'}</button>
+        </div>
+` : `
+        <dl class="dl">
+          <div><dt>Full name</dt><dd>${esc(p.fullName)}</dd></div>
+          <div><dt>Email</dt><dd>${esc(p.email)}</dd></div>
+          <div><dt>Phone</dt><dd style="font-family:var(--mono)">${esc(p.phone)}</dd></div>
+          <div><dt>Joined</dt><dd>${esc(niceDate(p.joinedDate))}</dd></div>
+        </dl>
+        <button class="btn quiet wide" id="pEdit">Edit details</button>
+`}
       </section>
       <section class="prof-perf" id="profPerf"></section>
     </div>
@@ -1775,6 +1798,12 @@ function renderProfile(){
 
   $('profBack').onclick = closeProfile;
   drawProfileLive();
+
+  if(!editing){
+    $('pEdit').onclick = () => { profEditing = true; renderProfile(); $('pName').focus(); };
+    return;
+  }
+  if($('pCancel')) $('pCancel').onclick = () => { profEditing = false; renderProfile(); };
 
   const err = $('pErr');
   const fail = (msg, el) => { err.textContent = msg; err.classList.remove('hidden'); if(el) el.focus(); };
@@ -1792,6 +1821,7 @@ function renderProfile(){
       await FB.setDoc(FB.doc(db, 'staff', me.uid), data, { merge:true });
       profile = { ...(profile || {}), ...data };
       toast('Details saved.');
+      profEditing = false;
       if(profileFirst) closeProfile(); else renderProfile();
     }catch(e){
       console.error(e);
