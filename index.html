@@ -1247,7 +1247,8 @@ function listenBatch(){
 // Owner: every state, and who may call which.
 function listenAccessAdmin(){
   extra.push(FB.onSnapshot(FB.collection(db, 'states'), s => {
-    allStates = s.docs.map(d => ({ id:d.id, ...d.data() })).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    allStates = s.docs.map(d => ({ id:d.id, ...d.data() })).filter(st => !st.deleting)   // a state being deleted can't be handed out
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     if(tab === 'access') renderPanel();
   }, e => console.error('states', e)));
   extra.push(FB.onSnapshot(FB.collection(db, 'access'), s => {
