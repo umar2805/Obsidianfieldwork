@@ -832,7 +832,11 @@ let batch = [];            // businesses handed to me (in my batch, or dead < 30
 let batchReady = false;
 let quota = null;          // quota/{me}: how many batches today
 let myStates = [];         // state ids the admin gave me
-let stateInfo = {};        // state id -> its line counter
+let stateInfo = {};        // state id -> its name
+let lineInfo = {};         // line id -> its counter (one per state + niche)
+let lineUnsubs = {};       // state id -> listener on that state's lines
+const linesLoaded = new Set();   // states whose lines have arrived at least once
+let pickNiche = '';        // the niche the next request comes from
 let pickState = '';        // the state the next request comes from
 let requesting = false;
 let reqMsg = null;         // {kind:'ok'|'err', text}
@@ -845,7 +849,43 @@ let allStates = [], accessMap = {};
 const extraFW = new Set(); // fieldworker IDs typed in by the admin
 // India-time calendar day, for showing "batches today" (the rules decide for real)
 const istDay = t => new Date(t + 330 * 60000).toISOString().slice(0, 10);
-const bizId = (sid, n) => `${sid}_${String(n).padStart(6, '0')}`;
+// One line per state and niche: lines/{state}__{niche}. Businesses are numbered within their line.
+const lineId = (sid, niche) => `${sid}__${niche}`;
+const bizId = (lid, n) => `${lid}_${String(n).padStart(6, '0')}`;
+// The 27 niches, biggest first. The key is what's stored; the name is what people see.
+// Keep this list the same in Relay and The Ledger.
+const NICHES = [
+  ['restaurants-cafes-bars',      'Restaurants, Cafés & Bars'],
+  ['shopping-retail',             'General Shopping & Retail'],
+  ['education-coaching',          'Education & Coaching'],
+  ['fashion-jewellery-footwear',  'Fashion, Jewellery & Footwear'],
+  ['clinics-healthcare',          'Clinics & Healthcare'],
+  ['professional-services',       'Professional & Business Services'],
+  ['beauty-salon-wellness',       'Beauty, Salon & Wellness'],
+  ['hotels-stays',                'Hotels & Stays'],
+  ['automotive',                  'Automotive'],
+  ['real-estate-construction',    'Real Estate & Construction'],
+  ['electronics-mobile',          'Electronics & Mobile'],
+  ['hardware-home-furniture',     'Hardware, Home & Furniture'],
+  ['home-services-repairs',       'Home Services & Repairs'],
+  ['gyms-fitness',                'Gyms & Fitness'],
+  ['manufacturing-wholesale',     'Manufacturing & Wholesale'],
+  ['events-weddings-photography', 'Events, Weddings & Photography'],
+  ['food-grocery',                'Food & Grocery Stores'],
+  ['travel-transport',            'Travel & Transport'],
+  ['printing-media-advertising',  'Printing, Media & Advertising'],
+  ['pharmacies',                  'Pharmacies'],
+  ['finance-insurance-legal',     'Finance, Insurance & Legal'],
+  ['entertainment-leisure',       'Entertainment & Leisure'],
+  ['community-other',             'Community, Civic & Other'],
+  ['agriculture-farming',         'Agriculture & Farming'],
+  ['pets-vets',                   'Pets & Vets'],
+  ['astrology-spiritual',         'Astrology & Spiritual'],
+  ['uncategorised',               'Uncategorised']
+];
+const NICHE_NAME = Object.fromEntries(NICHES);
+const nicheName = k => NICHE_NAME[k] || k || 'No niche';
+
 
 const $ = id => document.getElementById(id);
 const esc = s => (s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1178,7 +1218,12 @@ function listenBatch(){
   extra.push(FB.onSnapshot(FB.doc(db, 'access', me.name), s => {
     myStates = (s.exists() && Array.isArray(s.data().states)) ? s.data().states : [];
     Object.keys(stateUnsubs).forEach(id => {
-      if(!myStates.includes(id)){ stateUnsubs[id](); delete stateUnsubs[id]; delete stateInfo[id]; }
+      if(!myStates.includes(id)){
+        stateUnsubs[id](); delete stateUnsubs[id]; delete stateInfo[id];
+        if(lineUnsubs[id]){ lineUnsubs[id](); delete lineUnsubs[id]; }
+        Object.keys(lineInfo).forEach(l => { if(lineInfo[l].state === id) delete lineInfo[l]; });
+        linesLoaded.delete(id);
+      }
     });
     myStates.forEach(id => {
       if(stateUnsubs[id]) return;
@@ -1186,6 +1231,13 @@ function listenBatch(){
         if(d.exists()) stateInfo[id] = { id, ...d.data() }; else delete stateInfo[id];
         drawRequest();
       }, e => console.error('state', id, e));
+      // every niche line in this state, with how many are still waiting
+      lineUnsubs[id] = FB.onSnapshot(FB.query(FB.collection(db, 'lines'), FB.where('state', '==', id)), snap => {
+        Object.keys(lineInfo).forEach(l => { if(lineInfo[l].state === id) delete lineInfo[l]; });
+        snap.docs.forEach(d => { lineInfo[d.id] = { id:d.id, ...d.data() }; });
+        linesLoaded.add(id);
+        drawRequest();
+      }, e => { console.error('lines', id, e); linesLoaded.add(id); drawRequest(); });
     });
     if(!myStates.includes(pickState)) pickState = myStates[0] || '';
     drawRequest();
@@ -1233,6 +1285,8 @@ function stop(){
   profile = null; profileFirst = false;
   extra.forEach(u => u()); extra = [];
   Object.values(stateUnsubs).forEach(u => u()); stateUnsubs = {};
+  Object.values(lineUnsubs).forEach(u => u()); lineUnsubs = {};
+  lineInfo = {}; linesLoaded.clear(); pickNiche = '';
   batch = []; batchReady = false; quota = null; myStates = []; stateInfo = {};
   pickState = ''; reqMsg = null; pileOpen.clear();
   allStates = []; accessMap = {};
@@ -1386,6 +1440,12 @@ function remainingIn(st){
   const removed = (st.skip || []).filter(x => x >= next).length;
   return Math.max(0, (st.total || 0) - next + 1 - removed);
 }
+// The niches of a state that still have businesses waiting, in the fixed niche order.
+function nichesOpen(sid){
+  return NICHES.map(([k]) => lineInfo[lineId(sid, k)]).filter(l => l && remainingIn(l) > 0);
+}
+const stateLeft = sid => Object.values(lineInfo).filter(l => l.state === sid).reduce((a, l) => a + remainingIn(l), 0);
+
 function usedToday(){
   if(!quota || !quota.lastAt) return 0;
   return istDay(ms(quota.lastAt)) === istDay(Date.now()) ? (quota.count || 0) : 0;
@@ -1402,28 +1462,44 @@ function drawRequest(){
     body = `<div class="next-empty">You haven’t been given a state to call yet. Ask the admin to assign you one.</div>`;
   }else{
     const st = stateInfo[pickState];
-    const left = st ? remainingIn(st).toLocaleString() : '…';
-    const picker = myStates.length === 1
-      ? `<div class="req-state">${esc(st ? st.name : pickState)}<small>${left} waiting</small></div>`
+    const loaded = linesLoaded.has(pickState);
+    const left = id => linesLoaded.has(id) ? stateLeft(id).toLocaleString() : '…';
+    const open = nichesOpen(pickState);
+    if(!open.some(l => l.niche === pickNiche)) pickNiche = open[0] ? open[0].niche : '';
+
+    // 1. state: only the ones the admin gave this fieldworker
+    const statePicker = myStates.length === 1
+      ? `<div class="req-state">${esc(st ? st.name : pickState)}<small>${left(pickState)} waiting</small></div>`
       : `<label class="lab" for="reqState">State</label>
          <select id="reqState" class="sel">${myStates.map(id => {
            const s = stateInfo[id];
-           return `<option value="${esc(id)}" ${id === pickState ? 'selected' : ''}>${esc(s ? s.name : id)} (${s ? remainingIn(s).toLocaleString() : '…'} waiting)</option>`;
+           return `<option value="${esc(id)}" ${id === pickState ? 'selected' : ''}>${esc(s ? s.name : id)} (${left(id)} waiting)</option>`;
          }).join('')}</select>`;
-    body = `${picker}
+    // 2. niche: only niches with something left, each with its count
+    const nichePicker = !loaded
+      ? `<span class="sk" style="width:100%;height:44px;margin-bottom:14px"></span>`
+      : open.length
+        ? `<label class="lab" for="reqNiche">Niche</label>
+           <select id="reqNiche" class="sel">${open.map(l =>
+             `<option value="${esc(l.niche)}" ${l.niche === pickNiche ? 'selected' : ''}>${esc(nicheName(l.niche))} (${remainingIn(l).toLocaleString()})</option>`
+           ).join('')}</select>`
+        : `<div class="next-empty" style="margin-bottom:14px">Nothing waiting in ${esc(st ? st.name : 'this state')} right now. Ask the admin to upload more.</div>`;
+    body = `${statePicker}${nichePicker}
       <div class="req-meter"><span>Batches today</span><b>${used} of ${DAILY_BATCHES}</b></div>
       <div class="meter"><i style="width:${used / DAILY_BATCHES * 100}%;background:var(--ink)"></i></div>
       ${reqMsg ? `<p class="${reqMsg.kind === 'err' ? 'err' : 'okmsg'}">${esc(reqMsg.text)}</p>` : ''}
-      <button class="btn f wide" id="reqBtn" ${requesting ? 'disabled' : ''}>${requesting ? 'Getting your batch…' : `Request ${BATCH_SIZE} more`}</button>
+      <button class="btn f wide" id="reqBtn" ${requesting || !pickNiche ? 'disabled' : ''}>${requesting ? 'Getting your batch…' : `Request ${BATCH_SIZE} more`}</button>
       <p class="form-hint">${toCall ? `${toCall} still to call in your batch.` : 'Your batch is empty.'}</p>`;
   }
   slot.innerHTML = `<div class="card req">
     <h2>Businesses to call</h2>
-    <p class="note">Up to ${DAILY_BATCHES} batches of ${BATCH_SIZE} a day, from the states you’ve been given. Resets at midnight.</p>
+    <p class="note">Pick a state and a niche. Up to ${DAILY_BATCHES} batches of ${BATCH_SIZE} a day. Resets at midnight.</p>
     ${body}
   </div>`;
   const sel = $('reqState');
-  if(sel) sel.onchange = () => { pickState = sel.value; reqMsg = null; drawRequest(); };
+  if(sel) sel.onchange = () => { pickState = sel.value; pickNiche = ''; reqMsg = null; drawRequest(); };
+  const nsel = $('reqNiche');
+  if(nsel) nsel.onchange = () => { pickNiche = nsel.value; reqMsg = null; drawRequest(); };
   const btn = $('reqBtn');
   if(btn) btn.onclick = requestBatch;
 }
@@ -1437,8 +1513,8 @@ async function serverNow(){
 }
 
 async function requestBatch(){
-  if(requesting || !pickState) return;
-  const sid = pickState;
+  if(requesting || !pickState || !pickNiche) return;
+  const sid = pickState, niche = pickNiche, lid = lineId(sid, niche);
   requesting = true; reqMsg = null; drawRequest();
   try{
     let attempt = 0;
@@ -1446,29 +1522,31 @@ async function requestBatch(){
       try{
         const now = await serverNow();
         const got = await FB.runTransaction(db, async tx => {
-          const sRef = FB.doc(db, 'states', sid), qRef = FB.doc(db, 'quota', me.name);
+          const sRef = FB.doc(db, 'lines', lid), qRef = FB.doc(db, 'quota', me.name);
           const s = await tx.get(sRef), q = await tx.get(qRef);
-          if(!s.exists()) throw new Error('nostate');
+          if(!s.exists()) throw new Error('noline');
           const st = s.data(), qd = q.exists() ? q.data() : null;
           const used = (qd && qd.lastAt && istDay(ms(qd.lastAt)) === istDay(now)) ? (qd.count || 0) : 0;
           if(used >= DAILY_BATCHES) throw new Error('cap');
-          // the next 50 numbers in line, stepping over any the admin removed
+          // the next 50 numbers in this niche's line, stepping over any the admin removed.
+          // Fewer than 50 left? You get what's there, and it still counts as a batch.
           const next = st.next || 1;
           const skip = new Set((st.skip || []).filter(x => x >= next));
           const nums = [];
           let n = next;
           while(nums.length < BATCH_SIZE && n <= (st.total || 0)){ if(!skip.has(n)) nums.push(n); n++; }
           if(!nums.length) throw new Error('empty');
-          nums.forEach(k => tx.update(FB.doc(db, 'biz', bizId(sid, k)), {
+          nums.forEach(k => tx.update(FB.doc(db, 'biz', bizId(lid, k)), {
             stage:'batch', assignedTo:me.name, assignedAt:FB.serverTimestamp(), tries:0,
             history:FB.arrayUnion({ at:now, by:me.name, act:'assigned' })
           }));
           tx.update(sRef, { next:n });
-          tx.set(qRef, { count:used + 1, lastAt:FB.serverTimestamp(), state:sid });
+          tx.set(qRef, { count:used + 1, lastAt:FB.serverTimestamp(), line:lid });
           return { got:nums.length, used:used + 1 };
         });
         const left = DAILY_BATCHES - got.used;
-        reqMsg = { kind:'ok', text:`${got.got} businesses added to your batch. ${left ? `${left} batch${left === 1 ? '' : 'es'} left today.` : 'That was today’s last batch.'}` };
+        const short = got.got < BATCH_SIZE ? ` That was all ${nicheName(niche)} had left.` : '';
+        reqMsg = { kind:'ok', text:`${got.got} ${nicheName(niche)} businesses added to your batch.${short} ${left ? `${left} batch${left === 1 ? '' : 'es'} left today.` : 'That was today’s last batch.'}` };
         tab = 'batch';
         break;
       }catch(e){
@@ -1482,8 +1560,8 @@ async function requestBatch(){
     const name = stateInfo[sid] ? stateInfo[sid].name : 'This state';
     reqMsg = { kind:'err', text:
         e.message === 'cap'     ? `You’ve used all ${DAILY_BATCHES} batches for today. You can request more after midnight.`
-      : e.message === 'empty'   ? `${name} has nothing left to hand out. Ask the admin to upload more.`
-      : e.message === 'nostate' ? 'That state no longer exists. Ask the admin.'
+      : e.message === 'empty'   ? `${nicheName(niche)} in ${name} has nothing left. Pick another niche, or ask the admin to upload more.`
+      : e.message === 'noline'  ? `${name} has no ${nicheName(niche)} businesses. Pick another niche.`
       : e.code === 'permission-denied' ? `Request refused. You’ve either used all ${DAILY_BATCHES} batches for today, or this state isn’t assigned to you any more.`
       : 'Couldn’t get a batch. Check your connection and try again.' };
   }finally{
@@ -1572,6 +1650,7 @@ function batchCard(b){
     : tries ? `<span class="pin call_back">No answer ×${tries}</span>`
     : `<span class="pin">To call</span>`;
   const foot = [esc(st ? st.name : b.state)];
+  if(b.niche) foot.push(esc(nicheName(b.niche)));
   if(dead){
     const left = Math.max(0, Math.ceil((ms(b.deadAt) + DEAD_DAYS * 86400000 - Date.now()) / 86400000));
     foot.push(`Marked dead ${ago(b.deadAt)} · leaves your list in ${left} day${left === 1 ? '' : 's'}`);
