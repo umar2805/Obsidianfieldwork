@@ -834,6 +834,7 @@ let quota = null;          // quota/{me}: how many batches today
 let myStates = [];         // state ids the admin gave me
 let stateInfo = {};        // state id -> its name
 let lineInfo = {};         // line id -> its counter (one per state + niche)
+const goneStates = new Set();   // on my list, but the state no longer exists (or is being deleted)
 let lineUnsubs = {};       // state id -> listener on that state's lines
 const linesLoaded = new Set();   // states whose lines have arrived at least once
 let pickNiche = '';        // the niche the next request comes from
@@ -1228,7 +1229,8 @@ function listenBatch(){
     myStates.forEach(id => {
       if(stateUnsubs[id]) return;
       stateUnsubs[id] = FB.onSnapshot(FB.doc(db, 'states', id), d => {
-        if(d.exists()) stateInfo[id] = { id, ...d.data() }; else delete stateInfo[id];
+        if(d.exists() && !d.data().deleting){ stateInfo[id] = { id, ...d.data() }; goneStates.delete(id); }
+        else { delete stateInfo[id]; goneStates.add(id); }
         drawRequest();
       }, e => console.error('state', id, e));
       // every niche line in this state, with how many are still waiting
@@ -1287,7 +1289,7 @@ function stop(){
   extra.forEach(u => u()); extra = [];
   Object.values(stateUnsubs).forEach(u => u()); stateUnsubs = {};
   Object.values(lineUnsubs).forEach(u => u()); lineUnsubs = {};
-  lineInfo = {}; linesLoaded.clear(); pickNiche = '';
+  lineInfo = {}; linesLoaded.clear(); pickNiche = ''; goneStates.clear();
   batch = []; batchReady = false; quota = null; myStates = []; stateInfo = {};
   pickState = ''; reqMsg = null; pileOpen.clear();
   allStates = []; accessMap = {};
@@ -1459,7 +1461,10 @@ function drawRequest(){
   const used = Math.min(usedToday(), DAILY_BATCHES);
   const toCall = batch.filter(b => b.stage === 'batch').length;
   let body;
-  if(!myStates.length){
+  // a state that was removed (or is being deleted) never shows, even if it's still on my list
+  const mine = myStates.filter(id => !goneStates.has(id));
+  if(!mine.includes(pickState)){ pickState = mine[0] || ''; pickNiche = ''; }
+  if(!mine.length){
     body = `<div class="next-empty">You haven’t been given a state to call yet. Ask the admin to assign you one.</div>`;
   }else{
     const st = stateInfo[pickState];
@@ -1469,10 +1474,10 @@ function drawRequest(){
     if(!open.some(l => l.niche === pickNiche)) pickNiche = open[0] ? open[0].niche : '';
 
     // 1. state: only the ones the admin gave this fieldworker
-    const statePicker = myStates.length === 1
+    const statePicker = mine.length === 1
       ? `<div class="req-state">${esc(st ? st.name : pickState)}<small>${left(pickState)} waiting</small></div>`
       : `<label class="lab" for="reqState">State</label>
-         <select id="reqState" class="sel">${myStates.map(id => {
+         <select id="reqState" class="sel">${mine.map(id => {
            const s = stateInfo[id];
            return `<option value="${esc(id)}" ${id === pickState ? 'selected' : ''}>${esc(s ? s.name : id)} (${left(id)} waiting)</option>`;
          }).join('')}</select>`;
