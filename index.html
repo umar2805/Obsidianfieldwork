@@ -1469,17 +1469,16 @@ function drawRequest(){
   }else{
     const st = stateInfo[pickState];
     const loaded = linesLoaded.has(pickState);
-    const left = id => linesLoaded.has(id) ? stateLeft(id).toLocaleString() : '…';
     const open = nichesOpen(pickState);
     if(!open.some(l => l.niche === pickNiche)) pickNiche = open[0] ? open[0].niche : '';
 
     // 1. state: only the ones the admin gave this fieldworker
     const statePicker = mine.length === 1
-      ? `<div class="req-state">${esc(st ? st.name : pickState)}<small>${left(pickState)} waiting</small></div>`
+      ? `<div class="req-state">${esc(st ? st.name : pickState)}</div>`
       : `<label class="lab" for="reqState">State</label>
          <select id="reqState" class="sel">${mine.map(id => {
            const s = stateInfo[id];
-           return `<option value="${esc(id)}" ${id === pickState ? 'selected' : ''}>${esc(s ? s.name : id)} (${left(id)} waiting)</option>`;
+           return `<option value="${esc(id)}" ${id === pickState ? 'selected' : ''}>${esc(s ? s.name : id)}</option>`;
          }).join('')}</select>`;
     // 2. niche: only niches with something left, each with its count
     const nichePicker = !loaded
